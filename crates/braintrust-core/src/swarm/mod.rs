@@ -43,7 +43,34 @@ pub struct RosterMember {
     pub display_name: String,
     pub provider: String,
     pub model: String,
+    /// Exact OpenRouter `provider/model` slug used when a call falls back to OpenRouter.
+    #[serde(default)]
+    pub openrouter_model: Option<String>,
     pub enabled: bool,
+}
+
+/// Chat send target: the Braintrust swarm, or one enrolled roster model.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ChatTarget {
+    #[default]
+    Braintrust,
+    Model {
+        model: String,
+    },
+}
+
+impl ChatTarget {
+    pub fn is_braintrust(&self) -> bool {
+        matches!(self, Self::Braintrust)
+    }
+
+    pub fn model_id(&self) -> Option<&str> {
+        match self {
+            Self::Braintrust => None,
+            Self::Model { model } => Some(model.as_str()),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -92,10 +119,27 @@ pub struct SwarmTrace {
     pub message_id: Option<Uuid>,
     pub mode: SwarmMode,
     pub plan: OrchestratorPlan,
+    /// Planning model recorded for this run. Kept as `orchestrator_model` for stored traces.
     pub orchestrator_model: String,
+    #[serde(default)]
+    pub planning_model: String,
+    #[serde(default)]
+    pub synthesis_model: String,
+    /// When set, this reply came from a single enrolled model rather than the swarm.
+    #[serde(default)]
+    pub single_model: Option<String>,
     pub steps: Vec<SwarmStep>,
     pub created_at: DateTime<Utc>,
     pub total_latency_ms: Option<i64>,
+}
+
+impl SwarmTrace {
+    pub fn is_single_model(&self) -> bool {
+        self.single_model
+            .as_deref()
+            .map(|s| !s.is_empty())
+            .unwrap_or(false)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

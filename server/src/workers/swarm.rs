@@ -1,5 +1,5 @@
 use async_trait::async_trait;
-use braintrust_core::{ChatTurn, MessageRole, StreamEvent, SwarmEngine};
+use braintrust_core::{ChatTarget, ChatTurn, MessageRole, StreamEvent, SwarmEngine};
 use loco_rs::prelude::*;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -18,6 +18,8 @@ pub struct SwarmJob {
     pub run_id: Uuid,
     pub conversation_id: Uuid,
     pub prompt: String,
+    #[serde(default)]
+    pub target: ChatTarget,
 }
 
 #[async_trait]
@@ -63,11 +65,12 @@ pub async fn execute_swarm(ctx: &AppContext, args: SwarmJob) -> Result<()> {
     let hub_cancel = hub.clone();
 
     match engine
-        .run(
+        .run_with_target(
             run_id,
             &settings,
             &history,
             &args.prompt,
+            &args.target,
             sink,
             move || hub_cancel.is_cancelled(run_id),
         )

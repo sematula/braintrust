@@ -42,11 +42,16 @@ async fn openai_start(State(ctx): State<AppContext>) -> Result<Response> {
     }
     let cipher = cipher(&ctx)?;
     let host_id = store::host_id(&ctx.db).await?;
-    let existing = store::subscription_tokens(&ctx.db, &cipher, SubscriptionProvider::OpenAi).await?;
+    let existing =
+        store::subscription_tokens(&ctx.db, &cipher, SubscriptionProvider::OpenAi).await?;
     let saved_client = existing
         .as_ref()
         .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
-        .and_then(|v| v.get("client_id").and_then(|c| c.as_str()).map(str::to_string));
+        .and_then(|v| {
+            v.get("client_id")
+                .and_then(|c| c.as_str())
+                .map(str::to_string)
+        });
     let first = saved_client.is_none();
     let client_id = saved_client.unwrap_or_else(|| "dynamic_agent_client".into());
     let verifier = random_urlsafe(32);
@@ -107,8 +112,12 @@ async fn openai_callback(
     if let Some(error) = query.error {
         return format::json(serde_json::json!({ "ok": false, "error": error }));
     }
-    let state = query.state.ok_or_else(|| Error::Message("missing state".into()))?;
-    let code = query.code.ok_or_else(|| Error::Message("missing code".into()))?;
+    let state = query
+        .state
+        .ok_or_else(|| Error::Message("missing state".into()))?;
+    let code = query
+        .code
+        .ok_or_else(|| Error::Message("missing code".into()))?;
     let cipher = cipher(&ctx)?;
     let (_provider, payload) = store::take_oauth_pending(&ctx.db, &cipher, &state)
         .await?
@@ -116,8 +125,8 @@ async fn openai_callback(
     let pending: PkcePending =
         serde_json::from_str(&payload).map_err(|e| Error::Message(e.to_string()))?;
     let client_id = query.client_id.unwrap_or(pending.client_id);
-    let tokens = exchange_openai_code(&client_id, &code, &pending.verifier, &pending.redirect_uri)
-        .await?;
+    let tokens =
+        exchange_openai_code(&client_id, &code, &pending.verifier, &pending.redirect_uri).await?;
     store::upsert_subscription(
         &ctx.db,
         &cipher,

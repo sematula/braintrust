@@ -16,10 +16,7 @@ struct SearchQuery {
 }
 
 #[debug_handler]
-async fn list(
-    State(ctx): State<AppContext>,
-    Query(query): Query<SearchQuery>,
-) -> Result<Response> {
+async fn list(State(ctx): State<AppContext>, Query(query): Query<SearchQuery>) -> Result<Response> {
     format::json(store::list_conversations(&ctx.db, query.q.as_deref()).await?)
 }
 
@@ -73,6 +70,7 @@ async fn send_message(
         run_id,
         conversation_id: id,
         prompt: params.content,
+        target: params.target,
     };
     let ctx_clone = ctx.clone();
     tokio::spawn(async move {

@@ -1,7 +1,8 @@
 use braintrust_core::{
     default_roster, ApiKeyRecord, AppSettings, Conversation, ConversationSummary, Message,
     MessageRole, ProviderKind, RosterMember, SubscriptionProvider, SubscriptionRecord,
-    SubscriptionStatus, SwarmMode, SwarmStep, SwarmTrace, TraceStepKind, DEFAULT_XAI_CLIENT_ID,
+    SubscriptionStatus, SwarmMode, SwarmStep, SwarmTrace, TraceStepKind, DEFAULT_PLANNING_MODEL,
+    DEFAULT_SYNTHESIS_MODEL, DEFAULT_XAI_CLIENT_ID,
 };
 use chrono::Utc;
 use loco_rs::prelude::*;
@@ -35,12 +36,11 @@ pub async fn ensure_local_owner(db: &DatabaseConnection) -> Result<users::Model>
     Ok(user)
 }
 
-pub async fn ensure_settings(db: &DatabaseConnection, user_id: Uuid) -> Result<app_settings::Model> {
-    if let Some(row) = app_settings::Entity::find()
-        .filter(app_settings::Column::UserId.eq(user_id))
-        .one(db)
-        .await?
-    {
+pub async fn ensure_settings(
+    db: &DatabaseConnection,
+    user_id: Uuid,
+) -> Result<app_settings::Model> {
+    if let Some(row) = canonical_settings_row(db, user_id).await? {
         return Ok(row);
     }
     let defaults = AppSettings::default();
@@ -48,7 +48,9 @@ pub async fn ensure_settings(db: &DatabaseConnection, user_id: Uuid) -> Result<a
     Ok(app_settings::ActiveModel {
         id: Set(Uuid::new_v4()),
         user_id: Set(user_id),
-        orchestrator_model: Set(defaults.orchestrator_model),
+        orchestrator_model: Set(defaults.planning_model.clone()),
+        planning_model: Set(defaults.planning_model),
+        synthesis_model: Set(defaults.synthesis_model),
         default_mode: Set(defaults.default_mode.as_str().into()),
         roster_json: Set(serde_json::to_value(defaults.roster).unwrap_or_default()),
         xai_client_id: Set(DEFAULT_XAI_CLIENT_ID.into()),
@@ -61,12 +63,52 @@ pub async fn ensure_settings(db: &DatabaseConnection, user_id: Uuid) -> Result<a
 }
 
 pub fn settings_from_row(row: &app_settings::Model) -> AppSettings {
+    let planning = first_nonempty(&[
+        row.planning_model.as_str(),
+        row.orchestrator_model.as_str(),
+        DEFAULT_PLANNING_MODEL,
+    ]);
+    let synthesis = first_nonempty(&[row.synthesis_model.as_str(), DEFAULT_SYNTHESIS_MODEL]);
     AppSettings {
-        orchestrator_model: row.orchestrator_model.clone(),
+        planning_model: planning.clone(),
+        synthesis_model: synthesis,
+        orchestrator_model: planning,
         default_mode: SwarmMode::parse(&row.default_mode).unwrap_or(SwarmMode::Auto),
-        roster: serde_json::from_value(row.roster_json.clone()).unwrap_or_else(|_| default_roster()),
+        roster: serde_json::from_value(row.roster_json.clone())
+            .unwrap_or_else(|_| default_roster()),
         xai_client_id: row.xai_client_id.clone(),
     }
+    .normalize()
+}
+
+fn first_nonempty(values: &[&str]) -> String {
+    values
+        .iter()
+        .map(|s| s.trim())
+        .find(|s| !s.is_empty())
+        .unwrap_or("")
+        .to_string()
+}
+
+async fn canonical_settings_row(
+    db: &DatabaseConnection,
+    user_id: Uuid,
+) -> Result<Option<app_settings::Model>> {
+    let mut rows = app_settings::Entity::find()
+        .filter(app_settings::Column::UserId.eq(user_id))
+        .order_by_desc(app_settings::Column::UpdatedAt)
+        .all(db)
+        .await?;
+    if rows.is_empty() {
+        return Ok(None);
+    }
+    let canonical = rows.remove(0);
+    for extra in rows {
+        app_settings::Entity::delete_by_id(extra.id)
+            .exec(db)
+            .await?;
+    }
+    Ok(Some(canonical))
 }
 
 pub async fn load_settings(db: &DatabaseConnection) -> Result<AppSettings> {
@@ -79,7 +121,10 @@ pub async fn save_settings(db: &DatabaseConnection, settings: &AppSettings) -> R
     let user = ensure_local_owner(db).await?;
     let row = ensure_settings(db, user.id).await?;
     let mut active: app_settings::ActiveModel = row.into();
-    active.orchestrator_model = Set(settings.orchestrator_model.clone());
+    let settings = settings.clone().normalize();
+    active.orchestrator_model = Set(settings.planning_model.clone());
+    active.planning_model = Set(settings.planning_model.clone());
+    active.synthesis_model = Set(settings.synthesis_model.clone());
     active.default_mode = Set(settings.default_mode.as_str().into());
     active.roster_json = Set(serde_json::to_value(&settings.roster).unwrap_or_default());
     active.xai_client_id = Set(settings.xai_client_id.clone());
@@ -118,7 +163,10 @@ pub async fn list_conversations(
     Ok(out)
 }
 
-pub async fn create_conversation(db: &DatabaseConnection, title: Option<String>) -> Result<Conversation> {
+pub async fn create_conversation(
+    db: &DatabaseConnection,
+    title: Option<String>,
+) -> Result<Conversation> {
     let user = ensure_local_owner(db).await?;
     let now = Utc::now();
     let row = conversations::ActiveModel {
@@ -211,7 +259,18 @@ pub async fn persist_trace(
         id: Set(trace.id),
         message_id: Set(message_id),
         mode: Set(trace.mode.as_str().into()),
-        orchestrator_model: Set(trace.orchestrator_model.clone()),
+        orchestrator_model: Set(if trace.planning_model.is_empty() {
+            trace.orchestrator_model.clone()
+        } else {
+            trace.planning_model.clone()
+        }),
+        planning_model: Set(if trace.planning_model.is_empty() {
+            trace.orchestrator_model.clone()
+        } else {
+            trace.planning_model.clone()
+        }),
+        synthesis_model: Set(trace.synthesis_model.clone()),
+        single_model: Set(trace.single_model.clone()),
         plan_json: Set(serde_json::to_value(&trace.plan).unwrap_or_default()),
         total_latency_ms: Set(trace.total_latency_ms),
         created_at: Set(trace.created_at.into()),
@@ -258,9 +317,7 @@ pub async fn create_api_key(
 ) -> Result<ApiKeyRecord> {
     let user = ensure_local_owner(db).await?;
     let now = Utc::now();
-    let ciphertext = cipher
-        .encrypt(&secret)
-        .map_err(|e| Error::Message(e))?;
+    let ciphertext = cipher.encrypt(&secret).map_err(|e| Error::Message(e))?;
     let row = api_keys::ActiveModel {
         id: Set(Uuid::new_v4()),
         user_id: Set(user.id),
@@ -546,13 +603,21 @@ async fn load_trace_for_message(
         id: trace.id,
         message_id: Some(trace.message_id),
         mode: SwarmMode::parse(&trace.mode).unwrap_or(SwarmMode::Direct),
-        plan: serde_json::from_value(trace.plan_json).unwrap_or(braintrust_core::OrchestratorPlan {
-            mode: SwarmMode::Direct,
-            reason: String::new(),
-            direct_model: None,
-            participants: vec![],
-        }),
-        orchestrator_model: trace.orchestrator_model,
+        plan: serde_json::from_value(trace.plan_json).unwrap_or(
+            braintrust_core::OrchestratorPlan {
+                mode: SwarmMode::Direct,
+                reason: String::new(),
+                direct_model: None,
+                participants: vec![],
+            },
+        ),
+        orchestrator_model: trace.orchestrator_model.clone(),
+        planning_model: first_nonempty(&[
+            trace.planning_model.as_str(),
+            trace.orchestrator_model.as_str(),
+        ]),
+        synthesis_model: trace.synthesis_model,
+        single_model: trace.single_model.filter(|s| !s.is_empty()),
         steps: steps
             .into_iter()
             .map(|s| SwarmStep {

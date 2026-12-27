@@ -340,8 +340,8 @@ async fn complete_openai_from_path(
     let pending: PkcePending =
         serde_json::from_str(&payload).map_err(|e| Error::Message(e.to_string()))?;
     let client_id = client_id.unwrap_or(pending.client_id);
-    let tokens = exchange_openai_code(&client_id, &code, &pending.verifier, &pending.redirect_uri)
-        .await?;
+    let tokens =
+        exchange_openai_code(&client_id, &code, &pending.verifier, &pending.redirect_uri).await?;
     crate::models::store::upsert_subscription(
         &ctx.db,
         &cipher,

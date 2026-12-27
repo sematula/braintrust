@@ -102,11 +102,15 @@ async fn settings_round_trip() {
         assert_eq!(current.status_code(), 200);
         let mut settings: serde_json::Value = serde_json::from_str(&current.text()).unwrap();
         settings["default_mode"] = serde_json::json!("compete");
-        settings["orchestrator_model"] = serde_json::json!("openrouter/auto");
+        settings["planning_model"] = serde_json::json!("google/gemini-2.5-flash");
+        settings["synthesis_model"] = serde_json::json!("openai/gpt-4.1");
+        settings["orchestrator_model"] = serde_json::json!("google/gemini-2.5-flash");
         let saved = request.put("/api/settings").json(&settings).await;
         assert_eq!(saved.status_code(), 200);
         let parsed: braintrust_core::AppSettings = serde_json::from_str(&saved.text()).unwrap();
         assert_eq!(parsed.default_mode, SwarmMode::Compete);
+        assert_eq!(parsed.planning_model, "google/gemini-2.5-flash");
+        assert_eq!(parsed.synthesis_model, "openai/gpt-4.1");
     })
     .await;
 }
@@ -133,11 +137,73 @@ async fn send_message_runs_mock_swarm() {
             .await;
         assert_eq!(messages.status_code(), 200);
         let parsed: Vec<braintrust_core::Message> = serde_json::from_str(&messages.text()).unwrap();
-        assert!(parsed.iter().any(|m| m.role == braintrust_core::MessageRole::User));
+        assert!(parsed
+            .iter()
+            .any(|m| m.role == braintrust_core::MessageRole::User));
         assert!(parsed
             .iter()
             .any(|m| m.role == braintrust_core::MessageRole::Assistant && m.swarm_trace.is_some()));
         let _ = ctx;
+    })
+    .await;
+}
+
+#[tokio::test]
+#[serial]
+async fn settings_accept_legacy_orchestrator_model_payload() {
+    mock_env();
+    request::<App, _, _>(|request, _ctx| async move {
+        let current = request.get("/api/settings").await;
+        assert_eq!(current.status_code(), 200);
+        let mut settings: serde_json::Value = serde_json::from_str(&current.text()).unwrap();
+        if let Some(obj) = settings.as_object_mut() {
+            obj.remove("planning_model");
+            obj.remove("synthesis_model");
+        }
+        settings["orchestrator_model"] = serde_json::json!("openrouter/auto");
+        let saved = request.put("/api/settings").json(&settings).await;
+        assert_eq!(saved.status_code(), 200);
+        let parsed: braintrust_core::AppSettings = serde_json::from_str(&saved.text()).unwrap();
+        assert_eq!(parsed.planning_model, "openrouter/auto");
+        assert_eq!(parsed.orchestrator_model, "openrouter/auto");
+        assert!(!parsed.synthesis_model.is_empty());
+    })
+    .await;
+}
+
+#[tokio::test]
+#[serial]
+async fn send_message_single_model_skips_swarm_planner() {
+    mock_env();
+    request::<App, _, _>(|request, _ctx| async move {
+        let created = request
+            .post("/api/conversations")
+            .json(&serde_json::json!({ "title": "Single" }))
+            .await;
+        let body: serde_json::Value = serde_json::from_str(&created.text()).unwrap();
+        let id = body["id"].as_str().unwrap();
+        let sent = request
+            .post(&format!("/api/conversations/{id}/messages"))
+            .json(&serde_json::json!({
+                "content": "Hi",
+                "target": { "kind": "model", "model": "grok-4" }
+            }))
+            .await;
+        assert_eq!(sent.status_code(), 200);
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        let messages = request
+            .get(&format!("/api/conversations/{id}/messages"))
+            .await;
+        assert_eq!(messages.status_code(), 200);
+        let parsed: Vec<braintrust_core::Message> = serde_json::from_str(&messages.text()).unwrap();
+        let assistant = parsed
+            .iter()
+            .find(|m| m.role == braintrust_core::MessageRole::Assistant)
+            .expect("assistant reply");
+        let trace = assistant.swarm_trace.as_ref().expect("trace metadata");
+        assert_eq!(trace.single_model.as_deref(), Some("grok-4"));
+        assert!(trace.is_single_model());
+        assert!(assistant.content.contains("grok-4") || assistant.content.contains("Mock answer"));
     })
     .await;
 }
