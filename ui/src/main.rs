@@ -1,8 +1,9 @@
 mod api;
 
 use braintrust_core::{
-    ApiKeyRecord, AppSettings, ConversationSummary, CreateApiKeyRequest, Message, MessageRole,
-    ProviderKind, SubscriptionProvider, SubscriptionStatus, SwarmMode,
+    ApiKeyRecord, AppSettings, ChatTarget, ConversationSummary, CreateApiKeyRequest, Message,
+    MessageRole, ProviderKind, StreamEvent, SubscriptionProvider, SubscriptionStatus, SwarmMode,
+    RECOMMENDED_PLANNING_MODELS, RECOMMENDED_SYNTHESIS_MODELS,
 };
 use dioxus::prelude::*;
 use pulldown_cmark::{html, Options, Parser};
@@ -30,6 +31,10 @@ fn App() -> Element {
     let mut status = use_signal(String::new);
     let mut running = use_signal(|| None::<Uuid>);
     let mut error = use_signal(|| None::<String>);
+    let mut settings = use_signal(AppSettings::default);
+    let mut chat_target = use_signal(ChatTarget::default);
+    let mut live_answer = use_signal(String::new);
+    let mut live_single = use_signal(|| false);
 
     let refresh_conversations = move || {
         let q = query();
@@ -43,6 +48,17 @@ fn App() -> Element {
 
     use_effect(move || {
         refresh_conversations();
+        spawn(async move {
+            if let Ok(s) = api::load_settings().await {
+                settings.set(s);
+            }
+        });
+    });
+
+    use_effect(move || {
+        let _ = messages();
+        let _ = live_answer();
+        scroll_thread_to_end();
     });
 
     let load_messages = move |id: Uuid| {
@@ -57,6 +73,11 @@ fn App() -> Element {
     rsx! {
         document::Stylesheet { href: asset!("/assets/style.css") }
         div { class: "app",
+            if sidebar_open() {
+                button { class: "sidebar-backdrop", aria_label: "Close conversations",
+                    onclick: move |_| sidebar_open.set(false),
+                }
+            }
             aside { class: if sidebar_open() { "sidebar open" } else { "sidebar" },
                 div { class: "brand",
                     h1 { "Braintrust" }
@@ -73,6 +94,7 @@ fn App() -> Element {
                                     active.set(Some(conv.id));
                                     messages.set(vec![]);
                                     screen.set(Screen::Chat);
+                                    sidebar_open.set(false);
                                     refresh_conversations();
                                 }
                                 Err(err) => error.set(Some(err)),
@@ -148,7 +170,17 @@ fn App() -> Element {
                             }
                         }
                         button { class: "btn",
-                            onclick: move |_| screen.set(if screen() == Screen::Chat { Screen::Settings } else { Screen::Chat }),
+                            onclick: move |_| {
+                                let next = if screen() == Screen::Chat { Screen::Settings } else { Screen::Chat };
+                                screen.set(next.clone());
+                                if next == Screen::Chat {
+                                    spawn(async move {
+                                        if let Ok(s) = api::load_settings().await {
+                                            settings.set(s);
+                                        }
+                                    });
+                                }
+                            },
                             if screen() == Screen::Settings { "Back to chat" } else { "Settings" }
                         }
                     }
@@ -159,48 +191,105 @@ fn App() -> Element {
                 if screen() == Screen::Settings {
                     SettingsScreen {}
                 } else {
-                    div { class: "thread",
+                    div { class: "thread", id: "thread",
                         div { class: "thread-inner",
-                            if messages().is_empty() {
+                            if messages().is_empty() && live_answer().is_empty() {
                                 div { class: "card",
-                                    h2 { "Ask the swarm" }
-                                    p { class: "muted", "Every prompt is routed through an orchestrator. You get a clean final answer, with an optional Swarm Trace." }
+                                    if chat_target().is_braintrust() {
+                                        h2 { "Ask the swarm" }
+                                        p { class: "muted", "Braintrust routes the prompt through planning, roster models, and a synthesis model. You get a clean final answer, with an optional Swarm Trace." }
+                                    } else {
+                                        h2 { "Ask a single model" }
+                                        p { class: "muted", "This conversation talks directly to the selected enrolled model and streams the reply live." }
+                                    }
                                 }
                             }
                             for msg in messages() {
                                 MessageBubble { message: msg }
                             }
-                            if !status().is_empty() {
-                                p { class: "status", "{status}" }
+                            if !live_answer().is_empty() {
+                                article { class: "msg assistant",
+                                    div { class: "bubble markdown", dangerous_inner_html: "{render_markdown(&live_answer())}" }
+                                    if live_single() {
+                                        p { class: "model-chip", "Single model · live" }
+                                    }
+                                }
                             }
+                            if !status().is_empty() {
+                                p { class: "status", role: "status", "{status}" }
+                            }
+                            div { id: "thread-end" }
                         }
                     }
                     div { class: "composer-wrap",
                         form { class: "composer",
                             onsubmit: move |e| {
                                 e.prevent_default();
-                                let Some(id) = active() else { return };
                                 let content = draft();
                                 if content.trim().is_empty() { return; }
+                                let target = chat_target();
+                                let existing = active();
                                 draft.set(String::new());
+                                live_answer.set(String::new());
+                                live_single.set(!target.is_braintrust());
                                 spawn(async move {
-                                    match api::send_message(id, &content).await {
+                                    let id = if let Some(id) = existing {
+                                        id
+                                    } else {
+                                        match api::create_conversation().await {
+                                            Ok(conv) => {
+                                                active.set(Some(conv.id));
+                                                conv.id
+                                            }
+                                            Err(err) => {
+                                                error.set(Some(err));
+                                                return;
+                                            }
+                                        }
+                                    };
+                                    match api::send_message(id, &content, &target).await {
                                         Ok(resp) => {
                                             messages.write().push(resp.user_message);
                                             running.set(Some(resp.run_id));
-                                            status.set("Swarm is working…".into());
-                                            wait_for_run(resp.run_id, id, messages, status, running, error).await;
+                                            status.set(if target.is_braintrust() {
+                                                "Swarm is working…".into()
+                                            } else {
+                                                "Model is answering…".into()
+                                            });
+                                            wait_for_run(resp.run_id, id, messages, status, running, error, live_answer).await;
+                                            live_answer.set(String::new());
                                             refresh_conversations();
                                         }
                                         Err(err) => error.set(Some(err)),
                                     }
                                 });
                             },
-                            textarea {
-                                aria_label: "Message",
-                                placeholder: "Message Braintrust",
-                                value: "{draft}",
-                                oninput: move |e| draft.set(e.value()),
+                            div { class: "composer-main",
+                                label { class: "sr-only", r#for: "chat-target", "Chat mode" }
+                                select {
+                                    id: "chat-target",
+                                    class: "mode-picker",
+                                    aria_label: "Chat mode",
+                                    value: "{chat_target_value(&chat_target())}",
+                                    onchange: move |e| {
+                                        let value = e.value();
+                                        if value == "braintrust" {
+                                            chat_target.set(ChatTarget::Braintrust);
+                                        } else {
+                                            chat_target.set(ChatTarget::Model { model: value });
+                                        }
+                                    },
+                                    option { value: "braintrust", "Braintrust" }
+                                    for member in settings().roster.iter().filter(|m| m.enabled).cloned() {
+                                        option { value: "{member.model}", "{member.display_name}" }
+                                    }
+                                }
+                                textarea {
+                                    aria_label: "Message",
+                                    placeholder: if chat_target().is_braintrust() { "Message Braintrust" } else { "Message the selected model" },
+                                    value: "{draft}",
+                                    oninput: move |e| draft.set(e.value()),
+                                }
                             }
                             if running().is_some() {
                                 button { class: "btn", r#type: "button",
@@ -224,6 +313,13 @@ fn App() -> Element {
     }
 }
 
+fn chat_target_value(target: &ChatTarget) -> String {
+    match target {
+        ChatTarget::Braintrust => "braintrust".into(),
+        ChatTarget::Model { model } => model.clone(),
+    }
+}
+
 async fn wait_for_run(
     run_id: Uuid,
     conversation_id: Uuid,
@@ -231,22 +327,57 @@ async fn wait_for_run(
     mut status: Signal<String>,
     mut running: Signal<Option<Uuid>>,
     mut error: Signal<Option<String>>,
+    mut live_answer: Signal<String>,
 ) {
-    let _ = run_id;
-    for _ in 0..80 {
+    spawn(async move {
+        let _ = api::subscribe_run_events(run_id, |event| match event {
+            StreamEvent::Status { detail, .. } => status.set(detail),
+            StreamEvent::Token { delta, .. } => {
+                live_answer.write().push_str(&delta);
+            }
+            StreamEvent::Error { message, .. } => error.set(Some(message)),
+            StreamEvent::Done { .. } | StreamEvent::Trace { .. } => {}
+        })
+        .await;
+    });
+
+    for _ in 0..120 {
         if let Ok(list) = api::list_messages(conversation_id).await {
-            if list.iter().any(|m| m.role == MessageRole::Assistant) {
+            let assistant_count = list
+                .iter()
+                .filter(|m| m.role == MessageRole::Assistant)
+                .count();
+            let user_count = list.iter().filter(|m| m.role == MessageRole::User).count();
+            if assistant_count >= user_count && assistant_count > 0 {
                 messages.set(list);
                 status.set(String::new());
                 running.set(None);
+                live_answer.set(String::new());
+                scroll_thread_to_end();
                 return;
             }
         }
-        sleep_ms(300).await;
+        sleep_ms(250).await;
     }
     running.set(None);
     status.set(String::new());
-    error.set(Some("Timed out waiting for the swarm answer".into()));
+    error.set(Some("Timed out waiting for the answer".into()));
+}
+
+fn scroll_thread_to_end() {
+    #[cfg(target_arch = "wasm32")]
+    {
+        if let Some(window) = web_sys::window() {
+            if let Some(document) = window.document() {
+                if let Some(thread) = document.get_element_by_id("thread") {
+                    use wasm_bindgen::JsCast;
+                    if let Ok(thread) = thread.dyn_into::<web_sys::HtmlElement>() {
+                        thread.set_scroll_top(thread.scroll_height());
+                    }
+                }
+            }
+        }
+    }
 }
 
 async fn sleep_ms(ms: u32) {
@@ -267,17 +398,22 @@ fn MessageBubble(message: Message) -> Element {
         article { class: if message.role == MessageRole::User { "msg user" } else { "msg assistant" },
             div { class: "bubble markdown", dangerous_inner_html: "{html}" }
             if let Some(trace) = message.swarm_trace.clone() {
-                details { class: "trace",
-                    summary { "Swarm Trace · {trace.mode.as_str()} · {trace.steps.len()} steps" }
-                    div { class: "trace-body",
-                        p { class: "muted", "{trace.plan.reason}" }
-                        for step in trace.steps {
-                            div { class: "trace-step",
-                                strong { "{step.kind:?} · {step.model}" }
-                                if let Some(role) = step.role.clone() {
-                                    span { class: "muted", " · {role}" }
+                if let Some(model) = trace.single_model.clone().filter(|s| !s.is_empty()) {
+                    p { class: "model-chip", "Single model · {model}" }
+                } else {
+                    details { class: "trace",
+                        summary { "Swarm Trace · {trace.mode.as_str()} · {trace.steps.len()} steps" }
+                        div { class: "trace-body",
+                            p { class: "muted", "{trace.plan.reason}" }
+                            p { class: "muted", "Planning · {trace.planning_model} · Synthesis · {trace.synthesis_model}" }
+                            for step in trace.steps {
+                                div { class: "trace-step",
+                                    strong { "{step.kind:?} · {step.model}" }
+                                    if let Some(role) = step.role.clone() {
+                                        span { class: "muted", " · {role}" }
+                                    }
+                                    pre { "{step.content}" }
                                 }
-                                pre { "{step.content}" }
                             }
                         }
                     }
@@ -312,9 +448,15 @@ fn SettingsScreen() -> Element {
 
     let reload = move || {
         spawn(async move {
-            if let Ok(s) = api::load_settings().await { settings.set(s); }
-            if let Ok(k) = api::list_keys().await { keys.set(k); }
-            if let Ok(s) = api::list_subscriptions().await { subs.set(s); }
+            if let Ok(s) = api::load_settings().await {
+                settings.set(s);
+            }
+            if let Ok(k) = api::list_keys().await {
+                keys.set(k);
+            }
+            if let Ok(s) = api::list_subscriptions().await {
+                subs.set(s);
+            }
         });
     };
 
@@ -322,7 +464,6 @@ fn SettingsScreen() -> Element {
 
     rsx! {
         div { class: "settings",
-            if !notice().is_empty() { p { class: "status", "{notice}" } }
             section { class: "card",
                 h2 { "Subscriptions" }
                 p { class: "muted", "Connect ChatGPT plan usage or SuperGrok / X Premium+. Tokens are stored encrypted on the server." }
@@ -491,15 +632,29 @@ fn SettingsScreen() -> Element {
                 }
             }
             section { class: "card",
-                h2 { "Swarm / orchestrator" }
-                div { class: "field",
-                    label { r#for: "orch", "OpenRouter orchestrator model" }
-                    input { id: "orch", value: "{settings().orchestrator_model}",
-                        oninput: move |e| {
-                            let mut s = settings();
-                            s.orchestrator_model = e.value();
-                            settings.set(s);
-                        }
+                h2 { "Swarm models" }
+                p { class: "muted", "The planning model chooses Direct, Collaborate, or Compete. The synthesis model writes the final Collaborate refine and Compete judge answers. Recommended defaults are OpenRouter slugs; any OpenRouter model id works." }
+                ModelPickerField {
+                    id: "planning-model".to_string(),
+                    label: "Planning model".to_string(),
+                    value: settings().planning_model.clone(),
+                    recommended: RECOMMENDED_PLANNING_MODELS,
+                    on_change: move |value: String| {
+                        let mut s = settings();
+                        s.planning_model = value.clone();
+                        s.orchestrator_model = value;
+                        settings.set(s);
+                    }
+                }
+                ModelPickerField {
+                    id: "synthesis-model".to_string(),
+                    label: "Synthesis / summary model".to_string(),
+                    value: settings().synthesis_model.clone(),
+                    recommended: RECOMMENDED_SYNTHESIS_MODELS,
+                    on_change: move |value: String| {
+                        let mut s = settings();
+                        s.synthesis_model = value;
+                        settings.set(s);
                     }
                 }
                 div { class: "field",
@@ -528,30 +683,92 @@ fn SettingsScreen() -> Element {
                 }
                 h3 { "Active roster" }
                 for (idx, member) in settings().roster.iter().cloned().enumerate() {
-                    div { class: "row",
-                        span { "{member.display_name} · {member.model}" }
-                        button { class: "btn",
-                            onclick: move |_| {
+                    div { class: "roster-row",
+                        div { class: "row",
+                            span { "{member.display_name} · {member.model}" }
+                            button { class: "btn",
+                                onclick: move |_| {
+                                    let mut s = settings();
+                                    if let Some(m) = s.roster.get_mut(idx) { m.enabled = !m.enabled; }
+                                    settings.set(s);
+                                },
+                                if member.enabled { "Disable" } else { "Enable" }
+                            }
+                        }
+                        label { r#for: "or-slug-{idx}", "OpenRouter slug" }
+                        input {
+                            id: "or-slug-{idx}",
+                            value: "{member.openrouter_model.clone().unwrap_or_default()}",
+                            oninput: move |e| {
                                 let mut s = settings();
-                                if let Some(m) = s.roster.get_mut(idx) { m.enabled = !m.enabled; }
+                                if let Some(m) = s.roster.get_mut(idx) {
+                                    let value = e.value();
+                                    m.openrouter_model = if value.trim().is_empty() { None } else { Some(value) };
+                                }
                                 settings.set(s);
-                            },
-                            if member.enabled { "Disable" } else { "Enable" }
+                            }
                         }
                     }
                 }
-                button { class: "btn primary",
-                    onclick: move |_| {
-                        let s = settings();
-                        spawn(async move {
-                            match api::save_settings(&s).await {
-                                Ok(saved) => { settings.set(saved); notice.set("Settings saved".into()); }
-                                Err(err) => notice.set(err),
-                            }
-                        });
-                    },
-                    "Save swarm settings"
+                div { class: "row",
+                    button { class: "btn primary",
+                        onclick: move |_| {
+                            let s = settings();
+                            spawn(async move {
+                                match api::save_settings(&s).await {
+                                    Ok(saved) => { settings.set(saved); notice.set("Settings saved".into()); }
+                                    Err(err) => notice.set(err),
+                                }
+                            });
+                        },
+                        "Save swarm settings"
+                    }
+                    if !notice().is_empty() {
+                        span { class: "status", role: "status", "{notice}" }
+                    }
                 }
+            }
+        }
+    }
+}
+
+#[component]
+fn ModelPickerField(
+    id: String,
+    label: String,
+    value: String,
+    recommended: &'static [(&'static str, &'static str)],
+    on_change: EventHandler<String>,
+) -> Element {
+    let known = recommended.iter().any(|(slug, _)| *slug == value);
+    let select_value = if known {
+        value.clone()
+    } else {
+        "custom".into()
+    };
+    rsx! {
+        div { class: "field",
+            label { r#for: "{id}", "{label}" }
+            select {
+                id: "{id}",
+                value: "{select_value}",
+                onchange: move |e| {
+                    let next = e.value();
+                    if next != "custom" {
+                        on_change.call(next);
+                    }
+                },
+                for (slug, name) in recommended.iter().copied() {
+                    option { value: "{slug}", "{name}" }
+                }
+                option { value: "custom", "Custom OpenRouter model id" }
+            }
+            label { r#for: "{id}-custom", "Custom model id" }
+            input {
+                id: "{id}-custom",
+                value: "{value}",
+                placeholder: "provider/model",
+                oninput: move |e| on_change.call(e.value()),
             }
         }
     }

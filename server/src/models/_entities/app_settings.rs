@@ -8,6 +8,8 @@ pub struct Model {
     pub id: Uuid,
     pub user_id: Uuid,
     pub orchestrator_model: String,
+    pub planning_model: String,
+    pub synthesis_model: String,
     pub default_mode: String,
     pub roster_json: Json,
     pub xai_client_id: String,

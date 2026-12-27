@@ -1,6 +1,6 @@
 # Braintrust
 
-Self-hosted, single-user multi-model chat. Every prompt runs through a behind-the-scenes **Swarm**: an OpenRouter-accessible orchestrator chooses **Direct**, **Collaborate**, or **Compete**, frontier models contribute, and the UI shows a clean final answer with a collapsible **Swarm Trace**.
+Self-hosted, single-user multi-model chat. By default every prompt runs through a behind-the-scenes **Swarm**: a planning model chooses **Direct**, **Collaborate**, or **Compete**, frontier models contribute, a synthesis model writes the final answer, and the UI shows a clean final answer with a collapsible **Swarm Trace**. The chat composer can also target one enrolled roster model for a traditional single-model conversation.
 
 The deployment is single-user for now. There is no in-app login wall; protect the host with Cloudflare Access. Rows still carry a `user_id` so multi-user can land later. Credentials are encrypted at rest. The backing store is **YugabyteDB YSQL**.
 
@@ -57,9 +57,9 @@ Set `BRAINTRUST_MOCK_PROVIDERS=1` to exercise the swarm without live model crede
 
 - **Subscriptions**: OpenAI “Sign in with ChatGPT” (OAuth 2.0 / OIDC PKCE, loopback `http://127.0.0.1:1455/auth/callback`, paste-callback fallback) and xAI SuperGrok / X Premium+ (RFC 8628 device code against `https://auth.x.ai`). The xAI client ID is configurable and defaults to the public Grok CLI client ID, marked experimental.
 - **API keys**: any number of named keys for OpenRouter, OpenAI, xAI, Anthropic, or a custom OpenAI-compatible base URL. Keys can be tested, enabled, disabled, edited, and deleted.
-- **Swarm settings**: orchestrator model, default mode (`auto` / `collaborate` / `compete`), and the active roster.
+- **Swarm settings**: planning model, synthesis / summary model, default mode (`auto` / `collaborate` / `compete`), and the active roster (including optional OpenRouter slugs).
 
-Direct subscription or API-key credentials are preferred; otherwise calls route through OpenRouter.
+Direct subscription or API-key credentials are preferred; otherwise calls route through OpenRouter, mapping bare roster ids such as `grok-4` to slugs such as `x-ai/grok-4`.
 
 ## Android build
 

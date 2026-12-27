@@ -29,8 +29,16 @@ A synonym for **Swarm** when emphasizing the group of frontier models deliberati
 _Avoid_: Committee, ensemble (unless quoting an external paper)
 
 **Orchestrator**:
-The configurable OpenRouter-accessible model that inspects a prompt plus **Conversation** context and chooses a swarm strategy.
+The configurable OpenRouter-accessible model that inspects a prompt plus **Conversation** context and chooses a swarm strategy. In current settings this is the **Planning model**.
 _Avoid_: Router, planner, dispatcher
+
+**Planning model**:
+The OpenRouter-accessible model that inspects a prompt plus **Conversation** context and produces the **Orchestrator** plan.
+_Avoid_: Router, dispatcher
+
+**Synthesis model**:
+The OpenRouter-accessible model that writes the final **Collaborate** refine step and the final **Compete** judge/synthesis step.
+_Avoid_: Summarizer (when referring to the configured model), judge model
 
 **Direct**:
 **Swarm** mode for simple or trivial prompts: one model answers without a council.

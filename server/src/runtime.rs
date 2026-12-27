@@ -5,9 +5,15 @@ use braintrust_core::StreamEvent;
 use tokio::sync::broadcast;
 use uuid::Uuid;
 
+#[derive(Clone)]
+struct RunState {
+    tx: broadcast::Sender<String>,
+    history: Vec<String>,
+}
+
 #[derive(Clone, Default)]
 pub struct RunHub {
-    inner: Arc<Mutex<HashMap<Uuid, broadcast::Sender<String>>>>,
+    inner: Arc<Mutex<HashMap<Uuid, RunState>>>,
     cancelled: Arc<Mutex<HashMap<Uuid, bool>>>,
 }
 
@@ -18,7 +24,13 @@ impl RunHub {
 
     pub fn start(&self, run_id: Uuid) -> broadcast::Receiver<String> {
         let (tx, rx) = broadcast::channel(256);
-        self.inner.lock().unwrap().insert(run_id, tx);
+        self.inner.lock().unwrap().insert(
+            run_id,
+            RunState {
+                tx,
+                history: Vec::new(),
+            },
+        );
         self.cancelled.lock().unwrap().insert(run_id, false);
         rx
     }
@@ -28,7 +40,16 @@ impl RunHub {
             .lock()
             .unwrap()
             .get(&run_id)
-            .map(|tx| tx.subscribe())
+            .map(|state| state.tx.subscribe())
+    }
+
+    pub fn history(&self, run_id: Uuid) -> Vec<String> {
+        self.inner
+            .lock()
+            .unwrap()
+            .get(&run_id)
+            .map(|state| state.history.clone())
+            .unwrap_or_default()
     }
 
     pub fn emit(&self, event: StreamEvent) {
@@ -40,8 +61,9 @@ impl RunHub {
             | StreamEvent::Error { run_id, .. } => *run_id,
         };
         if let Ok(payload) = serde_json::to_string(&event) {
-            if let Some(tx) = self.inner.lock().unwrap().get(&run_id) {
-                let _ = tx.send(payload);
+            if let Some(state) = self.inner.lock().unwrap().get_mut(&run_id) {
+                state.history.push(payload.clone());
+                let _ = state.tx.send(payload);
             }
         }
     }

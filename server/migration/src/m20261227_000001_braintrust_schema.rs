@@ -103,7 +103,11 @@ impl MigrationTrait for Migration {
                     )
                     .col(ColumnDef::new(SwarmTraces::MessageId).uuid().not_null())
                     .col(ColumnDef::new(SwarmTraces::Mode).string().not_null())
-                    .col(ColumnDef::new(SwarmTraces::OrchestratorModel).string().not_null())
+                    .col(
+                        ColumnDef::new(SwarmTraces::OrchestratorModel)
+                            .string()
+                            .not_null(),
+                    )
                     .col(ColumnDef::new(SwarmTraces::PlanJson).json().not_null())
                     .col(ColumnDef::new(SwarmTraces::TotalLatencyMs).big_integer())
                     .col(
@@ -240,7 +244,11 @@ impl MigrationTrait for Migration {
                     )
                     .col(ColumnDef::new(OauthPending::Provider).string().not_null())
                     .col(ColumnDef::new(OauthPending::State).string().not_null())
-                    .col(ColumnDef::new(OauthPending::PayloadCiphertext).text().not_null())
+                    .col(
+                        ColumnDef::new(OauthPending::PayloadCiphertext)
+                            .text()
+                            .not_null(),
+                    )
                     .col(
                         ColumnDef::new(OauthPending::CreatedAt)
                             .timestamp_with_time_zone()
@@ -262,7 +270,11 @@ impl MigrationTrait for Migration {
                             .primary_key(),
                     )
                     .col(ColumnDef::new(AppSettings::UserId).uuid().not_null())
-                    .col(ColumnDef::new(AppSettings::OrchestratorModel).string().not_null())
+                    .col(
+                        ColumnDef::new(AppSettings::OrchestratorModel)
+                            .string()
+                            .not_null(),
+                    )
                     .col(ColumnDef::new(AppSettings::DefaultMode).string().not_null())
                     .col(ColumnDef::new(AppSettings::RosterJson).json().not_null())
                     .col(ColumnDef::new(AppSettings::XaiClientId).string().not_null())

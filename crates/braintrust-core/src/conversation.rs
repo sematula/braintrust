@@ -2,7 +2,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::swarm::SwarmTrace;
+use crate::swarm::{ChatTarget, SwarmTrace};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -52,6 +52,8 @@ pub struct RenameConversationRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SendMessageRequest {
     pub content: String,
+    #[serde(default)]
+    pub target: ChatTarget,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

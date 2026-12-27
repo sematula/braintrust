@@ -59,11 +59,8 @@ impl CredentialCipher {
     }
 
     pub fn decrypt(&self, packed_b64: &str) -> Result<String, String> {
-        let packed = base64::Engine::decode(
-            &base64::engine::general_purpose::STANDARD,
-            packed_b64,
-        )
-        .map_err(|e| e.to_string())?;
+        let packed = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, packed_b64)
+            .map_err(|e| e.to_string())?;
         if packed.len() < 13 {
             return Err("ciphertext too short".into());
         }
