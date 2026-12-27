@@ -71,7 +71,7 @@ Use glossary terms from `GLOSSARY.md` in code, tests, and docs.
 | Docker stack | `make docker` |
 | Tests | `make test` |
 
-Workspace checks: `cargo check --workspace` and `cargo test --workspace`.
+Workspace checks: `cargo check --workspace --exclude braintrust-ui` and `cargo test --workspace --exclude braintrust-ui`. Build the web UI with `cd ui && dx build --platform web --release`.
 
 ## Coding conventions
 

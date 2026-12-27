@@ -1,0 +1,33 @@
+services:
+  yugabyte:
+    image: yugabytedb/yugabyte:2025.1.0.0-b168
+    command: ["bin/yugabyted", "start", "--background=false"]
+    ports:
+      - "5433:5433"
+      - "7000:7000"
+      - "9000:9000"
+    volumes:
+      - yb-data:/home/yugabyte/yb_data
+    healthcheck:
+      test: ["CMD", "bin/ysqlsh", "-h", "localhost", "-c", "select 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+
+  server:
+    build: .
+    ports:
+      - "5150:5150"
+    environment:
+      LOCO_ENV: production
+      HOST: http://localhost:5150
+      PORT: "5150"
+      DATABASE_URL: postgres://yugabyte:yugabyte@yugabyte:5433/yugabyte
+      BRAINTRUST_MASTER_KEY: ${BRAINTRUST_MASTER_KEY:-change-me-in-production}
+      JWT_SECRET: ${JWT_SECRET:-braintrust-dev-jwt-secret-change-me}
+    depends_on:
+      yugabyte:
+        condition: service_started
+
+volumes:
+  yb-data:
