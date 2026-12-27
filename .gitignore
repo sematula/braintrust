@@ -1,0 +1,14 @@
+/target/
+**/*.rs.bk
+*.pdb
+.env
+.env.local
+config/local.yaml
+**/config/local.yaml
+**/config/*.local.yaml
+ui/dist/
+ui/.dioxus/
+**/*.apk
+.DS_Store
+__pycache__/
+*.pyc

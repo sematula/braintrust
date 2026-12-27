@@ -1,0 +1,49 @@
+[package]
+name = "braintrust_server"
+version.workspace = true
+edition.workspace = true
+publish = false
+license.workspace = true
+default-run = "braintrust_server-cli"
+
+[dependencies]
+braintrust-core = { workspace = true }
+loco-rs = { workspace = true, features = ["auth", "cli", "with-db", "cache_inmem", "worker", "db-postgres", "compression", "generators", "mailer"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+async-trait = { workspace = true }
+axum = { version = "0.8", features = ["macros"] }
+tracing = { version = "0.1" }
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+migration = { path = "migration" }
+sea-orm = { version = "2.0", features = [
+  "sqlx-postgres",
+  "runtime-tokio-rustls",
+  "macros",
+  "with-json",
+  "with-uuid",
+  "with-chrono",
+] }
+chrono = { workspace = true }
+uuid = { workspace = true }
+reqwest = { workspace = true }
+aes-gcm = "0.10"
+sha2 = "0.10"
+rand = "0.8"
+base64 = "0.22"
+hex = "0.4"
+futures = "0.3"
+tokio-stream = { version = "0.1", features = ["sync"] }
+url = "2"
+urlencoding = "2"
+
+[[bin]]
+name = "braintrust_server-cli"
+path = "src/bin/main.rs"
+
+[dev-dependencies]
+loco-rs = { workspace = true, features = ["testing-core"] }
+serial_test = { version = "3.1.1" }
+braintrust-core = { workspace = true }
+tokio = { workspace = true }

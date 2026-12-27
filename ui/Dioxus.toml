@@ -1,0 +1,31 @@
+[application]
+name = "Braintrust"
+default_platform = "web"
+
+[web.app]
+title = "Braintrust"
+
+[web.resource]
+dev = []
+style = ["assets/style.css"]
+
+[bundle]
+identifier = "app.braintrust.chat"
+publisher = "Braintrust"
+
+[android]
+min_sdk = 24
+target_sdk = 34
+url_schemes = ["braintrust"]
+
+[android.permissions]
+"android.permission.INTERNET" = { description = "Connect to the Braintrust server" }
+"android.permission.ACCESS_NETWORK_STATE" = { description = "Detect network availability" }
+
+[[android.intent_filters]]
+actions = ["android.intent.action.VIEW"]
+categories = ["android.intent.category.DEFAULT", "android.intent.category.BROWSABLE"]
+
+[[android.intent_filters.data]]
+scheme = "braintrust"
+host = "oauth"
